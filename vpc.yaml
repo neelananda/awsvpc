@@ -1,0 +1,791 @@
+AWSTemplateFormatVersion: "2010-09-09"
+
+Description: >
+  Production-level VPC with 2 public subnets, 1 private subnet, Internet Gateway,
+  Windows Bastion Host, 2 private Windows Servers, Application Load Balancer,
+  Security Groups, IAM Role, and SSM VPC Endpoints.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Environment
+        Parameters:
+          - EnvironmentName
+
+      - Label:
+          default: Network Configuration
+        Parameters:
+          - VpcCidr
+          - PublicSubnet1Cidr
+          - PublicSubnet2Cidr
+          - PrivateSubnet1Cidr
+
+      - Label:
+          default: Bastion Configuration
+        Parameters:
+          - KeyPairName
+          - BastionInstanceType
+          - AdminRdpCidr
+
+      - Label:
+          default: Application Server Configuration
+        Parameters:
+          - AppServerInstanceType
+          - AppPort
+          - WindowsAmiId
+
+      - Label:
+          default: Load Balancer Configuration
+        Parameters:
+          - AlbIngressCidr
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: prod
+    Description: Environment name used for resource naming and tagging.
+    AllowedPattern: "^[a-zA-Z0-9-]+$"
+    ConstraintDescription: Use only letters, numbers, and hyphens.
+
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+    Description: CIDR block for the VPC.
+    AllowedPattern: "^(([0-9]{1,3})\\.){3}[0-9]{1,3}/([0-9]|[1-2][0-9]|3[0-2])$"
+
+  PublicSubnet1Cidr:
+    Type: String
+    Default: 10.0.1.0/24
+    Description: CIDR block for public subnet 1.
+    AllowedPattern: "^(([0-9]{1,3})\\.){3}[0-9]{1,3}/([0-9]|[1-2][0-9]|3[0-2])$"
+
+  PublicSubnet2Cidr:
+    Type: String
+    Default: 10.0.2.0/24
+    Description: CIDR block for public subnet 2.
+    AllowedPattern: "^(([0-9]{1,3})\\.){3}[0-9]{1,3}/([0-9]|[1-2][0-9]|3[0-2])$"
+
+  PrivateSubnet1Cidr:
+    Type: String
+    Default: 10.0.11.0/24
+    Description: CIDR block for private subnet 1.
+    AllowedPattern: "^(([0-9]{1,3})\\.){3}[0-9]{1,3}/([0-9]|[1-2][0-9]|3[0-2])$"
+
+  KeyPairName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Existing EC2 Key Pair name used to retrieve Windows Administrator password.
+
+  BastionInstanceType:
+    Type: String
+    Default: t3.medium
+    Description: Instance type for the Windows Bastion Host.
+    AllowedValues:
+      - t3.medium
+      - t3.large
+      - t3.xlarge
+      - m6i.large
+      - m6i.xlarge
+
+  AppServerInstanceType:
+    Type: String
+    Default: t3.medium
+    Description: Instance type for the private Windows application servers.
+    AllowedValues:
+      - t3.medium
+      - t3.large
+      - t3.xlarge
+      - m6i.large
+      - m6i.xlarge
+
+  AdminRdpCidr:
+    Type: String
+    Description: Trusted CIDR allowed to RDP into the Windows Bastion Host. Example 203.0.113.10/32.
+    AllowedPattern: "^(([0-9]{1,3})\\.){3}[0-9]{1,3}/([0-9]|[1-2][0-9]|3[0-2])$"
+
+  AlbIngressCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: CIDR allowed to access the Application Load Balancer.
+    AllowedPattern: "^(([0-9]{1,3})\\.){3}[0-9]{1,3}/([0-9]|[1-2][0-9]|3[0-2])$"
+
+  AppPort:
+    Type: Number
+    Default: 80
+    Description: Application port exposed by private Windows servers and used by the ALB target group.
+    MinValue: 1
+    MaxValue: 65535
+
+  WindowsAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-windows-latest/Windows_Server-2022-English-Full-Base
+    Description: Latest Windows Server 2022 AMI from AWS Systems Manager Parameter Store.
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      InstanceTenancy: default
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-vpc"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-igw"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PublicSubnet1Cidr
+      AvailabilityZone: !Select
+        - 0
+        - !GetAZs ""
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-public-subnet-1"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Tier
+          Value: public
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PublicSubnet2Cidr
+      AvailabilityZone: !Select
+        - 1
+        - !GetAZs ""
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-public-subnet-2"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Tier
+          Value: public
+
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnet1Cidr
+      AvailabilityZone: !Select
+        - 0
+        - !GetAZs ""
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-private-subnet-1"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Tier
+          Value: private
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-public-rt"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet1
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet2
+      RouteTableId: !Ref PublicRouteTable
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-private-rt"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  PrivateSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet1
+      RouteTableId: !Ref PrivateRouteTable
+
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for internet-facing Application Load Balancer
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - Description: Allow HTTP access to ALB
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: !Ref AlbIngressCidr
+      SecurityGroupEgress:
+        - Description: Placeholder egress rule removed by explicit restricted egress
+          IpProtocol: "-1"
+          CidrIp: 127.0.0.1/32
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-alb-sg"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  AlbToAppServerEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref AlbSecurityGroup
+      Description: Allow ALB to reach private Windows application servers
+      IpProtocol: tcp
+      FromPort: !Ref AppPort
+      ToPort: !Ref AppPort
+      DestinationSecurityGroupId: !Ref AppServerSecurityGroup
+
+  BastionSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for Windows Bastion Host
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - Description: Allow RDP from trusted administrator CIDR only
+          IpProtocol: tcp
+          FromPort: 3389
+          ToPort: 3389
+          CidrIp: !Ref AdminRdpCidr
+      SecurityGroupEgress:
+        - Description: Allow HTTPS outbound
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: Allow HTTP outbound
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - Description: Allow RDP to private application servers
+          IpProtocol: tcp
+          FromPort: 3389
+          ToPort: 3389
+          DestinationSecurityGroupId: !Ref AppServerSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-windows-bastion-sg"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  AppServerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for private Windows application servers
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - Description: Allow HTTPS to VPC endpoints
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref VpcCidr
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-appserver-sg"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  AppServerIngressFromAlb:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref AppServerSecurityGroup
+      Description: Allow application traffic from ALB only
+      IpProtocol: tcp
+      FromPort: !Ref AppPort
+      ToPort: !Ref AppPort
+      SourceSecurityGroupId: !Ref AlbSecurityGroup
+
+  AppServerRdpIngressFromBastion:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref AppServerSecurityGroup
+      Description: Allow RDP from Windows Bastion Host only
+      IpProtocol: tcp
+      FromPort: 3389
+      ToPort: 3389
+      SourceSecurityGroupId: !Ref BastionSecurityGroup
+
+  VpcEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for private VPC interface endpoints
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - Description: Allow HTTPS from VPC resources to interface endpoints
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref VpcCidr
+      SecurityGroupEgress:
+        - Description: Allow all outbound from endpoint ENIs
+          IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-vpce-sg"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  SsmVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ssm"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref PrivateSubnet1
+      SecurityGroupIds:
+        - !Ref VpcEndpointSecurityGroup
+
+  SsmMessagesVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ssmmessages"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref PrivateSubnet1
+      SecurityGroupIds:
+        - !Ref VpcEndpointSecurityGroup
+
+  Ec2MessagesVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ec2messages"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref PrivateSubnet1
+      SecurityGroupIds:
+        - !Ref VpcEndpointSecurityGroup
+
+  Ec2VpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ec2"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref PrivateSubnet1
+      SecurityGroupIds:
+        - !Ref VpcEndpointSecurityGroup
+
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcEndpointType: Gateway
+      RouteTableIds:
+        - !Ref PrivateRouteTable
+
+  Ec2SsmRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: IAM role for Windows EC2 instances with AWS Systems Manager access
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-ec2-ssm-role"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  Ec2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref Ec2SsmRole
+
+  WindowsBastionHost:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref WindowsAmiId
+      InstanceType: !Ref BastionInstanceType
+      KeyName: !Ref KeyPairName
+      IamInstanceProfile: !Ref Ec2InstanceProfile
+      SubnetId: !Ref PublicSubnet1
+      SecurityGroupIds:
+        - !Ref BastionSecurityGroup
+      Monitoring: true
+      DisableApiTermination: true
+      EbsOptimized: true
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+        InstanceMetadataTags: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 80
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-windows-bastion-host"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Role
+          Value: bastion
+
+  WindowsAppServer1:
+    Type: AWS::EC2::Instance
+    DependsOn:
+      - SsmVpcEndpoint
+      - SsmMessagesVpcEndpoint
+      - Ec2MessagesVpcEndpoint
+      - S3GatewayEndpoint
+    Properties:
+      ImageId: !Ref WindowsAmiId
+      InstanceType: !Ref AppServerInstanceType
+      KeyName: !Ref KeyPairName
+      IamInstanceProfile: !Ref Ec2InstanceProfile
+      SubnetId: !Ref PrivateSubnet1
+      SecurityGroupIds:
+        - !Ref AppServerSecurityGroup
+      Monitoring: true
+      DisableApiTermination: true
+      EbsOptimized: true
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+        InstanceMetadataTags: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 100
+            Encrypted: true
+            DeleteOnTermination: true
+      UserData:
+        Fn::Base64: !Sub |
+          <powershell>
+          Set-ExecutionPolicy Bypass -Scope Process -Force
+
+          Install-WindowsFeature -Name Web-Server -IncludeManagementTools
+
+          $hostname = $env:COMPUTERNAME
+          $html = @"
+          <html>
+            <head>
+              <title>${EnvironmentName} Windows App Server 1</title>
+            </head>
+            <body>
+              <h1>${EnvironmentName} Windows App Server 1</h1>
+              <p>Server: $hostname</p>
+              <p>Status: Healthy</p>
+            </body>
+          </html>
+          "@
+
+          Set-Content -Path "C:\inetpub\wwwroot\index.html" -Value $html
+          Start-Service W3SVC
+          Set-Service W3SVC -StartupType Automatic
+
+          New-NetFirewallRule `
+            -DisplayName "Allow HTTP Inbound" `
+            -Direction Inbound `
+            -Protocol TCP `
+            -LocalPort 80 `
+            -Action Allow
+          </powershell>
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-windows-app-server-1"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Role
+          Value: app-server
+
+  WindowsAppServer2:
+    Type: AWS::EC2::Instance
+    DependsOn:
+      - SsmVpcEndpoint
+      - SsmMessagesVpcEndpoint
+      - Ec2MessagesVpcEndpoint
+      - S3GatewayEndpoint
+    Properties:
+      ImageId: !Ref WindowsAmiId
+      InstanceType: !Ref AppServerInstanceType
+      KeyName: !Ref KeyPairName
+      IamInstanceProfile: !Ref Ec2InstanceProfile
+      SubnetId: !Ref PrivateSubnet1
+      SecurityGroupIds:
+        - !Ref AppServerSecurityGroup
+      Monitoring: true
+      DisableApiTermination: true
+      EbsOptimized: true
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+        InstanceMetadataTags: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 100
+            Encrypted: true
+            DeleteOnTermination: true
+      UserData:
+        Fn::Base64: !Sub |
+          <powershell>
+          Set-ExecutionPolicy Bypass -Scope Process -Force
+
+          Install-WindowsFeature -Name Web-Server -IncludeManagementTools
+
+          $hostname = $env:COMPUTERNAME
+          $html = @"
+          <html>
+            <head>
+              <title>${EnvironmentName} Windows App Server 2</title>
+            </head>
+            <body>
+              <h1>${EnvironmentName} Windows App Server 2</h1>
+              <p>Server: $hostname</p>
+              <p>Status: Healthy</p>
+            </body>
+          </html>
+          "@
+
+          Set-Content -Path "C:\inetpub\wwwroot\index.html" -Value $html
+          Start-Service W3SVC
+          Set-Service W3SVC -StartupType Automatic
+
+          New-NetFirewallRule `
+            -DisplayName "Allow HTTP Inbound" `
+            -Direction Inbound `
+            -Protocol TCP `
+            -LocalPort 80 `
+            -Action Allow
+          </powershell>
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-windows-app-server-2"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Role
+          Value: app-server
+
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    DependsOn:
+      - InternetGatewayAttachment
+    Properties:
+      Name: !Sub "${EnvironmentName}-alb"
+      Type: application
+      Scheme: internet-facing
+      IpAddressType: ipv4
+      SecurityGroups:
+        - !Ref AlbSecurityGroup
+      Subnets:
+        - !Ref PublicSubnet1
+        - !Ref PublicSubnet2
+      LoadBalancerAttributes:
+        - Key: deletion_protection.enabled
+          Value: "true"
+        - Key: routing.http2.enabled
+          Value: "true"
+        - Key: idle_timeout.timeout_seconds
+          Value: "60"
+        - Key: routing.http.drop_invalid_header_fields.enabled
+          Value: "true"
+        - Key: routing.http.xff_client_port.enabled
+          Value: "true"
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-alb"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  AlbTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub "${EnvironmentName}-tg"
+      VpcId: !Ref Vpc
+      Protocol: HTTP
+      Port: !Ref AppPort
+      TargetType: instance
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPort: traffic-port
+      HealthCheckPath: /
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 3
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: "200-399"
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: "30"
+        - Key: load_balancing.algorithm.type
+          Value: round_robin
+      Targets:
+        - Id: !Ref WindowsAppServer1
+          Port: !Ref AppPort
+        - Id: !Ref WindowsAppServer2
+          Port: !Ref AppPort
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-alb-target-group"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  AlbHttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Protocol: HTTP
+      Port: 80
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref AlbTargetGroup
+
+Outputs:
+  VpcId:
+    Description: VPC ID
+    Value: !Ref Vpc
+    Export:
+      Name: !Sub "${AWS::StackName}-VpcId"
+
+  PublicSubnet1Id:
+    Description: Public Subnet 1 ID
+    Value: !Ref PublicSubnet1
+    Export:
+      Name: !Sub "${AWS::StackName}-PublicSubnet1Id"
+
+  PublicSubnet2Id:
+    Description: Public Subnet 2 ID
+    Value: !Ref PublicSubnet2
+    Export:
+      Name: !Sub "${AWS::StackName}-PublicSubnet2Id"
+
+  PrivateSubnet1Id:
+    Description: Private Subnet 1 ID
+    Value: !Ref PrivateSubnet1
+    Export:
+      Name: !Sub "${AWS::StackName}-PrivateSubnet1Id"
+
+  InternetGatewayId:
+    Description: Internet Gateway ID
+    Value: !Ref InternetGateway
+    Export:
+      Name: !Sub "${AWS::StackName}-InternetGatewayId"
+
+  BastionInstanceId:
+    Description: Windows Bastion Host instance ID
+    Value: !Ref WindowsBastionHost
+    Export:
+      Name: !Sub "${AWS::StackName}-BastionInstanceId"
+
+  BastionPublicIp:
+    Description: Windows Bastion Host public IP
+    Value: !GetAtt WindowsBastionHost.PublicIp
+
+  WindowsAppServer1Id:
+    Description: Windows Application Server 1 instance ID
+    Value: !Ref WindowsAppServer1
+    Export:
+      Name: !Sub "${AWS::StackName}-WindowsAppServer1Id"
+
+  WindowsAppServer2Id:
+    Description: Windows Application Server 2 instance ID
+    Value: !Ref WindowsAppServer2
+    Export:
+      Name: !Sub "${AWS::StackName}-WindowsAppServer2Id"
+
+  AlbDnsName:
+    Description: Application Load Balancer DNS name
+    Value: !GetAtt ApplicationLoadBalancer.DNSName
+    Export:
+      Name: !Sub "${AWS::StackName}-AlbDnsName"
+
+  AlbArn:
+    Description: Application Load Balancer ARN
+    Value: !Ref ApplicationLoadBalancer
+    Export:
+      Name: !Sub "${AWS::StackName}-AlbArn"
+
+  AlbTargetGroupArn:
+    Description: ALB Target Group ARN
+    Value: !Ref AlbTargetGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-AlbTargetGroupArn"
+
+  AlbSecurityGroupId:
+    Description: ALB Security Group ID
+    Value: !Ref AlbSecurityGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-AlbSecurityGroupId"
+
+  BastionSecurityGroupId:
+    Description: Bastion Security Group ID
+    Value: !Ref BastionSecurityGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-BastionSecurityGroupId"
+
+  AppServerSecurityGroupId:
+    Description: Private Windows Application Server Security Group ID
+    Value: !Ref AppServerSecurityGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-AppServerSecurityGroupId"
