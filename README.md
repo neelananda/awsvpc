@@ -1,4 +1,7 @@
 production-level AWS CloudFormation YAML template that creates
+
+
+
 1 VPC
 2 public subnets
 1 private subnet
